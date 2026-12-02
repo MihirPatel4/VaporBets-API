@@ -1,4 +1,6 @@
 import db from '../config/db.js';
+import recalcProbabilities from '../services/recalcProbabilities.js';
+import { publishProbabilityUpdate } from '../services/liveUpdates.js';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -79,17 +81,31 @@ export async function getBet(req, res, next) {
 }
 
 export async function placeBet(req, res, next) {
-	const amountWagered = req.body?.amountWagered;
-	const legs = req.body?.legs;
+	const { legs, amountWagered } = req.body;
 
-	if (!Number.isSafeInteger(amountWagered) || amountWagered <= 0 || !Array.isArray(legs) || legs.length === 0 || legs.length > 10) {
-		return res.status(400).json({ error: 'A positive amountWagered and 1 to 10 legs are required' });
+	if (!Array.isArray(legs) || legs.length === 0 || legs.length > 10) {
+		return res.status(400).json({ error: '1 to 10 legs are required' })
 	}
 
-	const outcomeIds = legs.map((leg) => leg?.marketOutcomeId);
-	if (outcomeIds.some((id) => typeof id !== 'string' || !UUID_PATTERN.test(id)) ||
-		new Set(outcomeIds).size !== outcomeIds.length) {
-		return res.status(400).json({ error: 'Each leg must contain a unique valid marketOutcomeId' });
+	if (!Number.isSafeInteger(amountWagered) || amountWagered <= 0) {
+		return res.status(400).json({ error: 'A positive amountWagered is required' });
+	}
+
+	if (amountWagered < legs.length) {
+		return res.status(400).json({ error: 'Wager must cover every leg' });
+	}
+
+	const outcomeIds = new Set();
+	for (const leg of legs) {
+		if (typeof leg.marketOutcomeId !== 'string' || !UUID_PATTERN.test(leg.marketOutcomeId)) {
+			return res.status(400).json({ error: 'Leg must contain a valid marketOutcomeId' });
+		}
+
+		if (outcomeIds.has(leg.marketOutcomeId)) {
+			return res.status(400).json({ error: 'Duplicate leg on the same marketOutcomeId' });
+		}
+		
+		outcomeIds.add(leg.marketOutcomeId);
 	}
 
 	const client = await db.connect();
@@ -165,12 +181,26 @@ export async function placeBet(req, res, next) {
 			RETURNING id, amount_wagered, combined_odds, potential_payout, status, placed_at
 		`, [req.user.id, amountWagered, combinedOdds, potentialPayout]);
 
+		//each leg needs a fraction of the wager amount to recalcuate probabilities for each market
+		const baseAllocation = Math.floor(amountWagered / legs.length);
+		let remainder = amountWagered % legs.length;
 		const bet = betRows[0];
 		for (const outcome of outcomes) {
+			let allocation = baseAllocation;
+			if (remainder > 0) {
+				allocation += 1;
+				remainder -= 1;
+			}
+
 			await client.query(`
-				INSERT INTO bet_legs (id, bet_id, market_outcome_id, odds_at_placement)
-				VALUES (gen_random_uuid(), $1, $2, $3)
-			`, [bet.id, outcome.id, Number(outcome.odds).toFixed(4)]);
+				INSERT INTO bet_legs (id, bet_id, market_outcome_id, wager_allocation, odds_at_placement)
+				VALUES (gen_random_uuid(), $1, $2, $3, $4)
+			`, [bet.id, outcome.id, allocation, Number(outcome.odds).toFixed(4)]);
+		}
+
+		const probabilityUpdates = [];
+		for (const marketId of new Set(outcomes.map(({ market_id }) => market_id))) {
+			probabilityUpdates.push(...await recalcProbabilities(client, marketId));
 		}
 
 		await client.query(`
@@ -188,6 +218,9 @@ export async function placeBet(req, res, next) {
 		`, [pointsEarned, req.user.id]);
 
 		await client.query('COMMIT');
+		for (const update of probabilityUpdates) {
+			publishProbabilityUpdate(update);
+		}
 		return res.status(201).json({
 			bet: {
 				...bet,

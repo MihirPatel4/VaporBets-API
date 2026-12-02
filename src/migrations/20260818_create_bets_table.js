@@ -18,4 +18,3 @@ export async function up() {
 export async function down() {
   await db.query('DROP TABLE IF EXISTS bets');
 }
-

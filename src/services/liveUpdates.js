@@ -27,10 +27,11 @@ export function createWebSocketTicket(userId) {
 export function publishProbabilityUpdate(update) {
   const message = JSON.stringify({
     type: 'outcome.updated',
-    eventId: update.eventId,
-    marketId: update.marketId,
-    outcomeId: update.outcomeId,
+    eventId: update.event_id,
+    marketId: update.market_id,
+    outcomeId: update.outcome_id,
     probability: update.probability,
+    odds: update.odds,
   });
 
   for (const client of clients) {

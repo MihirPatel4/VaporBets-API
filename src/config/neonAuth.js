@@ -20,10 +20,7 @@ async function authRequest(path, { body, cookie } = {}) {
     throw error;
   }
 
-  return {
-    data,
-    setCookies: response.headers.getSetCookie(),
-  };
+  return { data, setCookies: response.headers.getSetCookie() };
 }
 
 export function signUp({ email, password, username }) {
