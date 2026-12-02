@@ -4,8 +4,19 @@ VaporBets is a mobile app for simulated sports-betting using the virtual currenc
 
 ## Market data
 
-The app imports active Polymarket sports events using Gamma API every 120 seconds. Their markets and outcome token IDs are stored as the Polymarket baseline. The VaporBets server initially fetches events that aren't closed, and checks to update an event's status until the event and its markets are closed. User bets on this app will affect the final prices and market odds.
-The CLOB WebSocket from Polymarket updates best bid, best ask, last trade price, probability, and displayed odds in real time.
+Market data goes through four services:
+
+- `src/services/gammaIngestion.js` imports the sports events and markets from Polymarket's Gamma API. The server runs the sync every 120 seconds. It creates or updates the Sports category, events, markets, and outcomes in the database, including each outcome's CLOB token ID, initial probability, and initial odds from Gamma's outcome prices. It also refreshes event and market statuses. It is set to only get active events, so the service separately checks previously stored events that are missing from the response (those that have ended on Polymarket but still need to be marked completed on VaporBets). The sync returns the token IDs for outcomes that still need live price updates.
+- `src/services/clobWebSocket.js` maintains a connection to Polymarket's CLOB market WebSocket and subscribes to those outcome token IDs. It handles order-book quotes, price changes, and trades, storing the best bid, best ask, last trade price, and Polymarket price. The baseline probability value is calculated as (best bid + best ask / 2) and the baseline odds value is calculated as (1 / baseline probability). As active tokens are added/removed by `gammaIngestion.js`, the WebSocket subscriptions are updated.
+- `src/services/recalcProbabilities.js` recalculates the VaporBets probability and odds for every outcome in a market. It combines the current baseline probability with pending VaporBets wagers, so a market's displayed prices reflect both Polymarket data and local betting activity. The formula used is:
+  `K` = `BASELINE_STRENGTH`
+  `B` = an outcome's baseline probability
+  `W` = the pending wager amount on that outcome
+  `V` = the sum of pending wager amounts across all outcomes in the market
+  `probability = (K * B + W) / (K + V)`
+  `odds = 1 / probability`.
+  Note: A larger `K` makes the result less sensitive to VaporBets wagers. The `BASELINE_STRENGTH` value currently used is 1000.
+- `src/services/liveUpdates.js` provides the app's client-facing WebSocket endpoint at `/live`. Clients get single-use ticket through the API when connecting. When a new CLOB quote changes the baseline or a bet changes a market's calculated probabilities, the server publishes an `outcome.updated` message containing the event, market, and outcome IDs plus its probability and odds to connected clients.
 
 ## Vaporcredits allowance
 
