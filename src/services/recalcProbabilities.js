@@ -1,6 +1,8 @@
 const baselineStrength = process.env.BASELINE_STRENGTH;
 
-export default async function recalcProbabilities(client, marketId) {
+//todo: normalize probabilities so they sum to approx. 1
+
+export async function recalcProbabilities(client, marketId) {
   const { rows } = await client.query(`
     WITH active_bets AS (
       SELECT bl.market_outcome_id, SUM(bl.wager_allocation) AS wagered
@@ -48,4 +50,20 @@ export default async function recalcProbabilities(client, marketId) {
   `, [baselineStrength, marketId]);
 
   return rows;
+}
+
+//shared locking function to prevent deadlock between 
+//updateQuote (clobWebSocket.js) and placeBet (controllers/betController.js)
+export async function lockMarkets(client, marketIds) {
+  //ensure same ordering of market IDs
+  const sortedIds = [...new Set(marketIds)].sort();
+
+  for (const marketId of sortedIds) {
+    //FOR UPDATE locks each row
+    const { rows } = await client.query('SELECT id FROM markets WHERE id = $1 FOR UPDATE', [marketId]); 
+    
+    if (!rows[0]) {
+      throw new Error(`Market ${marketId} was not found`);
+    }
+  }
 }

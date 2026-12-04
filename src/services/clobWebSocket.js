@@ -1,7 +1,8 @@
 import WebSocket from 'ws';
 import db from '../config/db.js';
 import { publishProbabilityUpdate } from './liveUpdates.js';
-import recalcProbabilities from './recalcProbabilities.js';
+import { recalcProbabilities } from './recalcProbabilities.js';
+import { lockMarkets } from './recalcProbabilities.js';
 
 const CLOB_WS_URL = process.env.POLYMARKET_CLOB_WS_URL || 'wss://ws-subscriptions-clob.polymarket.com/ws/market';
 let socket;
@@ -38,10 +39,27 @@ async function updatePrice(tokenId, fields) {
 
 //update the order book quote and calculate probability/odds
 async function updateQuote(tokenId, { bestBid, bestAsk }) {
-  const { rows } = await db.query(`
-    WITH updated AS (
+  const client = await db.connect();
+  let updates = [];
+
+  try {
+    await client.query('BEGIN');
+
+    const { rows: marketRows } = await client.query('SELECT market_id FROM market_outcomes WHERE polymarket_token_id = $1', [tokenId]);
+    
+    const marketId = marketRows[0]?.market_id;
+    if (!marketId) {
+      await client.query('COMMIT');
+      return;
+    }
+    
+    //lockMarkets expects an array of market IDs
+    await lockMarkets(client, [marketId]);
+
+    await client.query(`
       UPDATE market_outcomes outcome
-      SET best_bid = COALESCE($1, outcome.best_bid), best_ask = COALESCE($2, outcome.best_ask),
+      SET best_bid = COALESCE($1, outcome.best_bid), 
+          best_ask = COALESCE($2, outcome.best_ask),
           baseline_probability = CASE
             WHEN COALESCE($1, outcome.best_bid) IS NOT NULL AND COALESCE($2, outcome.best_ask) IS NOT NULL
             THEN (COALESCE($1, outcome.best_bid) + COALESCE($2, outcome.best_ask)) / 2
@@ -56,17 +74,22 @@ async function updateQuote(tokenId, { bestBid, bestAsk }) {
           END,
           price_updated_at = CURRENT_TIMESTAMP
       WHERE outcome.polymarket_token_id = $3
-      RETURNING outcome.market_id
-    )
-    SELECT DISTINCT updated.market_id
-    FROM updated
-  `, [bestBid, bestAsk, tokenId]);
+    `, [bestBid, bestAsk, tokenId]);
 
-  for (const { market_id: marketId } of rows) {
-    const updates = await recalcProbabilities(db, marketId);
-    for (const update of updates) {
-      publishProbabilityUpdate(update);
-    }
+    updates = await recalcProbabilities(client, marketId);
+
+    await client.query('COMMIT');
+  } 
+  catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  }
+  finally {
+    client.release();
+  }
+
+  for (const update of updates) {
+    publishProbabilityUpdate(update);
   }
 }
 
@@ -216,12 +239,9 @@ export function startClobWebSocket() {
 
     //pass incoming messages to handleMessage
     socket.on('message', (message) => {
-      try {
-        handleMessage(message);
-      }
-      catch (error) {
+      handleMessage(message).catch((error) => {
         console.error('CLOB update failed:', error);
-      }
+      });
     });
 
     //reconnect to socket

@@ -1,5 +1,6 @@
 import db from '../config/db.js';
-import recalcProbabilities from '../services/recalcProbabilities.js';
+import { recalcProbabilities } from '../services/recalcProbabilities.js';
+import { lockMarkets } from '../services/recalcProbabilities.js';
 import { publishProbabilityUpdate } from '../services/liveUpdates.js';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -112,18 +113,33 @@ export async function placeBet(req, res, next) {
 	try {
 		await client.query('BEGIN');
 
+		//convert from a set to an array to pass to postgres without errors
+		const outcomeIdList = [...outcomeIds];
+
+		//get the market IDs from the outcomes to lock those markets in the db
+		const { rows: requestedOutcomes } = await client.query(`
+			SELECT id, market_id 
+			FROM market_outcomes 
+			WHERE id = ANY($1::uuid[])
+		`, [outcomeIdList]);
+
+		if (requestedOutcomes.length !== outcomeIdList.length) {
+			await client.query('ROLLBACK');
+			return res.status(404).json({ error: 'One or more market outcomes were not found' });
+		}
+
+		const marketIds = [...new Set(requestedOutcomes.map(({ market_id }) => market_id))];
+		await lockMarkets(client, marketIds);
+
+		//get outcome information and lock the outcomes in the db
 		const { rows: outcomes } = await client.query(`
 			SELECT mo.id, mo.market_id, mo.odds, mo.result, m.status AS market_status, m.closes_at
 			FROM market_outcomes mo
 			JOIN markets m ON m.id = mo.market_id
 			WHERE mo.id = ANY($1::uuid[])
-			FOR UPDATE
-		`, [outcomeIds]);
-
-		if (outcomes.length !== outcomeIds.length) {
-			await client.query('ROLLBACK');
-			return res.status(404).json({ error: 'One or more market outcomes were not found' });
-		}
+			ORDER BY mo.market_id, mo.id
+			FOR UPDATE of mo
+		`, [outcomeIdList]);
 
 		if (outcomes.some((outcome) => outcome.market_status !== 'OPEN' ||
 			(outcome.closes_at && new Date(outcome.closes_at) <= new Date()) ||
