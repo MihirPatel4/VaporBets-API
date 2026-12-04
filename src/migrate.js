@@ -1,21 +1,21 @@
 import db from './config/db.js';
 
 const migrationFiles = [
-  '20260818_create_enum_types.js',
-  '20260818_create_users_table.js',
-  '20260818_create_locations_table.js',
-  '20260818_create_wallets_table.js',
-  '20260818_create_market_categories_table.js',
-  '20260818_create_events_table.js',
-  '20260818_create_markets_table.js',
-  '20260818_create_market_outcomes_table.js',
-  '20260818_create_achievements_table.js',
-  '20260818_create_bets_table.js',
-  '20260818_create_bet_legs_table.js',
-  '20260818_create_ledger_entries_table.js',
-  '20260818_create_user_achievements_table.js',
-  '20260818_create_leaderboards_table.js',
-  '20260818_create_leaderboard_entries_table.js',
+  'create_enum_types.js',
+  'create_users_table.js',
+  'create_locations_table.js',
+  'create_wallets_table.js',
+  'create_market_categories_table.js',
+  'create_events_table.js',
+  'create_markets_table.js',
+  'create_market_outcomes_table.js',
+  'create_achievements_table.js',
+  'create_bets_table.js',
+  'create_bet_legs_table.js',
+  'create_ledger_entries_table.js',
+  'create_user_achievements_table.js',
+  'create_leaderboards_table.js',
+  'create_leaderboard_entries_table.js',
 ];
 
 async function ensureMigrationsTable() {
